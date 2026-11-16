@@ -306,9 +306,10 @@ func (s *XrayMetricsService) applyObservatory(t time.Time, entries map[string]ra
 
 func (s *XrayMetricsService) setState(st xrayMetricsState) {
 	s.mu.Lock()
+	changed := s.state != st
 	s.state = st
 	s.mu.Unlock()
-	if !st.Enabled && st.Reason != "" {
+	if changed && !st.Enabled && st.Reason != "" {
 		logger.Debugf("xray metrics unavailable: %s", st.Reason)
 	}
 }
