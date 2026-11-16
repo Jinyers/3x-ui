@@ -39,7 +39,7 @@ jobs:
           npm run build
       - name: Verify persistence, configuration and Xray regressions
         run: |
-          go test ./internal/config ./internal/policyrouting ./internal/xray ./internal/web/job ./internal/web/service ./internal/web/service/outbound ./internal/web/controller ./internal/web ./internal/sub -count=1
+          go test ./internal/config ./internal/logger ./internal/policyrouting ./internal/xray ./internal/web/job ./internal/web/service ./internal/web/service/outbound ./internal/web/controller ./internal/web ./internal/sub -count=1
           go build -o /tmp/x-ui .
       - name: Image name
         id: image

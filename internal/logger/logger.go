@@ -54,8 +54,7 @@ func init() {
 	logger.Store(logging.MustGetLogger("x-ui"))
 }
 
-// InitLogger initializes dual logging backends: console/syslog and file.
-// Console logging uses the specified level, file logging always uses DEBUG level.
+// InitLogger initializes console/syslog and file backends at the specified level.
 func InitLogger(level logging.Level) {
 	newLogger := logging.MustGetLogger("x-ui")
 	backends := make([]logging.Backend, 0, 2)
@@ -66,10 +65,10 @@ func InitLogger(level logging.Level) {
 	leveledBackend.SetLevel(level, "x-ui")
 	backends = append(backends, leveledBackend)
 
-	// File backend with DEBUG level for comprehensive logging
+	// File backend with the same configured level as console/syslog.
 	if fileBackend := initFileBackend(); fileBackend != nil {
 		leveledBackend := logging.AddModuleLevel(fileBackend)
-		leveledBackend.SetLevel(logging.DEBUG, "x-ui")
+		leveledBackend.SetLevel(level, "x-ui")
 		backends = append(backends, leveledBackend)
 	}
 

@@ -304,7 +304,7 @@ CI runs this for you nightly (and on demand) via `.github/workflows/mutation.yml
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `XUI_DEBUG` | `false` | Verbose logs + Gin debug mode + serve `/assets` from disk |
-| `XUI_LOG_LEVEL` | `info` | `debug` / `info` / `notice` / `warning` / `error` |
+| `XUI_LOG_LEVEL` | `info` | Minimum severity for console/syslog and `3xui.log`: `debug` / `info` / `notice` / `warning` / `error`; `XUI_DEBUG=true` overrides this to `debug` |
 | `XUI_DB_FOLDER` | platform default | Where `x-ui.db` lives |
 | `XUI_LOG_FOLDER` | platform default | Where `3xui.log` lives |
 | `XUI_BIN_FOLDER` | `bin` | Where the xray binary, geo files, and xray `config.json` live |

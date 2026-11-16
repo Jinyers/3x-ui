@@ -1,13 +1,22 @@
 package service
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+
+	"github.com/op/go-logging"
 )
 
 // probe is one observatory sample: whether the outbound is alive and the
@@ -57,6 +66,115 @@ func runObservatory(t *testing.T, threshold int, seq []probe) []eventbus.EventTy
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for events to drain")
 		}
+	}
+}
+
+func TestSampleLogsUnavailabilityOnlyOnStateChanges(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	logDir := t.TempDir()
+	t.Setenv("XUI_LOG_FOLDER", logDir)
+	logger.InitLogger(logging.DEBUG)
+	t.Cleanup(func() {
+		logger.InitLogger(logging.ERROR)
+		logger.CloseLogger()
+	})
+	previousHistory := xrayMetrics
+	xrayMetrics = newMetricHistory()
+	t.Cleanup(func() { xrayMetrics = previousHistory })
+
+	var status atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/debug/vars" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte(`{"memstats":{"HeapAlloc":1024,"Sys":2048,"HeapObjects":7,"NumGC":1,"PauseNs":[99]},"observatory":{"proxy":{"alive":true,"delay":42,"last_seen_time":123,"last_try_time":124}}}`))
+	})
+	first := httptest.NewServer(handler)
+	defer first.Close()
+	second := httptest.NewServer(handler)
+	defer second.Close()
+	listenA := strings.TrimPrefix(first.URL, "http://")
+	listenB := strings.TrimPrefix(second.URL, "http://")
+	s := &XrayMetricsService{}
+	base := time.Now().Truncate(2 * time.Second)
+	missing := "metrics block not configured in xray template"
+	steps := []struct {
+		name   string
+		listen string
+		status int
+		reason string
+		log    bool
+	}{
+		{"unconfigured", "", 0, missing, true},
+		{"still unconfigured", "", 0, missing, false},
+		{"first listener unavailable", listenA, 503, "HTTP 503", true},
+		{"same listener and failure", listenA, 503, "HTTP 503", false},
+		{"different failure", listenA, 502, "HTTP 502", true},
+		{"different listener same failure", listenB, 502, "HTTP 502", true},
+		{"recovery", listenB, 200, "", false},
+		{"continued live sampling", listenB, 200, "", false},
+		{"same failure after recovery", listenB, 502, "HTTP 502", true},
+		{"repeated failure after recovery", listenB, 502, "HTTP 502", false},
+		{"unconfigured again", "", 0, missing, true},
+		{"still unconfigured again", "", 0, missing, false},
+	}
+	var wantLogs []string
+	for i, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			template := `{}`
+			if step.listen != "" {
+				template = fmt.Sprintf(`{"metrics":{"listen":%q}}`, step.listen)
+			}
+			if err := s.settingService.saveSetting("xrayTemplateConfig", template); err != nil {
+				t.Fatalf("save metrics template: %v", err)
+			}
+			status.Store(int32(step.status))
+			s.Sample(base.Add(time.Duration(i) * 2 * time.Second))
+			wantState := xrayMetricsState{Enabled: step.status == 200, Listen: step.listen, Reason: step.reason}
+			if got := s.State(); got != wantState {
+				t.Errorf("state after sampling = %+v, want %+v", got, wantState)
+			}
+			if step.log {
+				wantLogs = append(wantLogs, "DEBUG - xray metrics unavailable: "+step.reason)
+			}
+			data, err := os.ReadFile(filepath.Join(logDir, "3xui.log"))
+			if err != nil {
+				t.Fatalf("read diagnostic log: %v", err)
+			}
+			var gotLogs []string
+			for _, line := range strings.Split(string(data), "\n") {
+				if _, message, ok := strings.Cut(line, " DEBUG - xray metrics unavailable: "); ok {
+					gotLogs = append(gotLogs, "DEBUG - xray metrics unavailable: "+message)
+				}
+			}
+			if !reflect.DeepEqual(gotLogs, wantLogs) {
+				t.Errorf("unavailability diagnostics = %q, want %q", gotLogs, wantLogs)
+			}
+		})
+	}
+	for metric, value := range map[string]float64{
+		"xrAlloc": 1024, "xrSys": 2048, "xrHeapObjects": 7, "xrNumGC": 1, "xrPauseNs": 99,
+	} {
+		want := []map[string]any{
+			{"t": base.Unix() + 12, "v": value},
+			{"t": base.Unix() + 14, "v": value},
+		}
+		if got := s.AggregateMetric(metric, 2, 100); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s live samples = %v, want %v", metric, got, want)
+		}
+	}
+	wantSnapshot := []ObsTagSnapshot{{Tag: "proxy", Alive: true, Delay: 42, LastSeenTime: 123, LastTryTime: 124, UpdatedAt: base.Unix() + 14}}
+	if got := s.ObservatorySnapshot(); !reflect.DeepEqual(got, wantSnapshot) {
+		t.Errorf("observatory after failed polls = %+v, want %+v", got, wantSnapshot)
+	}
+	wantObservatory := []map[string]any{
+		{"t": base.Unix() + 12, "v": float64(42)},
+		{"t": base.Unix() + 14, "v": float64(42)},
+	}
+	if got := s.AggregateObservatory("proxy", 2, 100); !reflect.DeepEqual(got, wantObservatory) {
+		t.Errorf("observatory history = %v, want %v", got, wantObservatory)
 	}
 }
 
